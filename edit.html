@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="robots" content="noindex">
+<title>オンコール表の手直し</title>
+<!-- 管理者が確認中のオンコール表を手直しする画面（LINE の確認カードの［カレンダーで直す］から LIFF で開く）。
+     中身は GAS の edit_calendar.html と同じ。データの受け取りと保存だけ GAS の API（app.js）を使う -->
+<style>
+  :root {
+    --bg: #f5f5f8; --card: #ffffff; --text: #1f2328; --muted: #6b7280; --line: #e5e7eb;
+    --sun: #d93025; --sat: #1a73e8; --purple: #534ab7; --hol-bg: #fcebeb;
+    --issue-bg: #f5b5b5; --issue: #d93025; --chg: #1a73e8;
+    --primary: #2b3a55; --ok-bg: #e6f4ea; --ok: #137333; --err-bg: #fdecea; --err: #b3261e;
+    --ngsel: #5f6368; --ngstripe: rgba(60, 64, 67, .18);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 16px 16px 130px; }
+  h1 { font-size: 18px; margin: 4px 0 8px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; }
+  .banner { background: #e8edf7; color: #22304d; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 10px; line-height: 1.6; }
+  .card { background: var(--card); border-radius: 12px; padding: 8px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+  .dow { text-align: center; font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 0; }
+  .dow.sun { color: var(--sun); } .dow.sat { color: var(--sat); }
+  .day { min-height: 66px; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 3px 2px;
+    display: flex; flex-direction: column; align-items: center; gap: 1px; cursor: pointer; user-select: none; min-width: 0; position: relative; }
+  .day.hd { background: var(--hol-bg); }
+  .day.issue { background: var(--issue-bg); border: 2px solid var(--issue); }
+  .day.sel { outline: 3px solid var(--primary); outline-offset: 1px; }
+  .day:focus-visible { outline: 3px solid var(--primary); outline-offset: 1px; }
+  .dn { font-size: 12px; font-weight: 700; line-height: 1.1; }
+  .day.sun .dn, .day.hol .dn { color: var(--sun); } .day.sat .dn { color: var(--sat); }
+  .mn { font-size: 13px; font-weight: 700; line-height: 1.2; white-space: nowrap; overflow: hidden; max-width: 100%; }
+  .bk { font-size: 10px; color: var(--purple); line-height: 1.2; white-space: nowrap; overflow: hidden; max-width: 100%; }
+  .bk.none { color: var(--issue); font-weight: 700; }
+  .chg { position: absolute; top: 2px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--chg); }
+  .empty { min-height: 66px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 8px 2px; line-height: 1.6; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin: 6px 2px 0; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 3px; }
+
+  /* 医師ごとのNG日の表示 */
+  .picker { padding: 4px 2px 10px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .picker .ttl { font-size: 12px; font-weight: 700; color: var(--muted); margin: 0 0 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); background: #fff; color: var(--text); border-radius: 999px;
+    padding: 7px 13px; font-size: 13px; font-weight: 700; cursor: pointer; font-family: inherit; }
+  .chip[aria-pressed="true"] { background: var(--ngsel); border-color: var(--ngsel); color: #fff; }
+  .chip.off[aria-pressed="true"] { background: #fff; border-color: var(--muted); color: var(--muted); }
+  .ngsum { font-size: 12px; line-height: 1.7; margin: 8px 0 0; }
+  .ngsum b { color: var(--ngsel); }
+  .ngsum .bad { color: var(--issue); font-weight: 700; }
+  .day.ngp { background-image: repeating-linear-gradient(135deg, var(--ngstripe) 0 3px, transparent 3px 7px); }
+  .ngtag { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); font-size: 9px; font-weight: 800;
+    color: #fff; background: var(--ngsel); border-radius: 3px; padding: 0 4px; line-height: 13px; }
+  .mn.me { background: var(--primary); color: #fff; border-radius: 4px; padding: 0 3px; }
+  .bk.me { background: var(--purple); color: #fff; border-radius: 4px; padding: 0 3px; }
+  .lg-ng { background: repeating-linear-gradient(135deg, var(--ngstripe) 0 2px, #fff 2px 4px); border: 1px solid var(--line); }
+
+  .issues { background: var(--err-bg); color: var(--err); border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.6; }
+  .issues.none { background: var(--ok-bg); color: var(--ok); }
+  .issues ul { margin: 4px 0 0; padding-left: 18px; }
+  table.counts { width: 100%; border-collapse: collapse; background: var(--card); border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.08); font-size: 13px; }
+  table.counts th, table.counts td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: right; }
+  table.counts th:first-child, table.counts td:first-child { text-align: left; }
+  table.counts th { background: #f1efe8; font-weight: 700; font-size: 12px; }
+  table.counts td.over { color: var(--issue); font-weight: 700; }
+  .changes { background: var(--card); border-radius: 12px; padding: 8px 12px; box-shadow: 0 1px 3px rgba(0,0,0,.08); font-size: 13px; line-height: 1.7; }
+
+  .actions { position: fixed; left: 0; right: 0; bottom: 0; background: rgba(255,255,255,.96); border-top: 1px solid var(--line);
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 5; }
+  .actions .in { max-width: 560px; margin: 0 auto; display: flex; gap: 8px; }
+  .btn { flex: 1; border: 0; border-radius: 10px; padding: 13px 8px; font-size: 14px; font-weight: 700; cursor: pointer; }
+  .btn.primary { background: var(--primary); color: #fff; flex: 1.6; }
+  .btn.sub { background: #fff; color: var(--text); border: 1px solid var(--line); }
+  .btn:disabled { opacity: .5; }
+  .msg { margin-top: 14px; padding: 12px; border-radius: 8px; font-size: 14px; white-space: pre-wrap; line-height: 1.6; }
+  .msg.ok { background: var(--ok-bg); color: var(--ok); }
+  .msg.err { background: var(--err-bg); color: var(--err); }
+
+  /* 1日分の編集パネル */
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-radius: 16px 16px 0 0;
+    box-shadow: 0 -4px 20px rgba(0,0,0,.15); padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 10; }
+  .sheet .in { max-width: 560px; margin: 0 auto; }
+  .sheet h3 { margin: 0 0 4px; font-size: 16px; }
+  .sheet .sub { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+  .sheet label { display: block; font-size: 12px; font-weight: 700; color: var(--muted); margin: 8px 0 4px; }
+  .sheet select { width: 100%; font-size: 16px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .sheet .dayissues { color: var(--err); font-size: 12px; line-height: 1.6; margin: 8px 0 0; }
+  .sheet .row2 { display: flex; gap: 8px; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><h1>オンコール表の手直し</h1><p class="hint">読み込み中…</p></div>
+
+<div class="sheet" id="sheet" hidden>
+  <div class="in">
+    <h3 id="sheetTitle"></h3>
+    <p class="sub" id="sheetSub"></p>
+    <p class="sub" id="sheetNg"></p>
+    <label for="selMain">担当医（オンコール）</label>
+    <select id="selMain"></select>
+    <div id="bkWrap">
+      <label for="selBk">バック</label>
+      <select id="selBk"></select>
+    </div>
+    <div class="dayissues" id="dayIssues"></div>
+    <div class="row2">
+      <button class="btn sub" id="sheetReset">この日を元に戻す</button>
+      <button class="btn primary" id="sheetClose">OK</button>
+    </div>
+  </div>
+</div>
+
+<script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="app.js"></script>
+<script>
+  let DATA;
+  const WD = ['日', '月', '火', '水', '木', '金', '土'];
+  const app = document.getElementById('app');
+
+  start();
+
+  async function start() {
+    const q = await Page.init();
+    if (!q.edit || !Page.hasApi()) {
+      showError('リンクが正しくありません。LINEの確認カードの「カレンダーで直す」から開いてください。');
+      return;
+    }
+    try {
+      DATA = await Page.get({ api: 'edit', edit: q.edit });
+    } catch (e) {
+      showError(Page.errText(e));
+      return;
+    }
+    if (DATA.error) showError(DATA.error);
+    else init();
+  }
+
+  function showError(text) {
+    app.innerHTML = '<h1>オンコール表の手直し</h1><div class="msg err"></div>';
+    app.querySelector('.msg').textContent = text;
+  }
+
+  function init() {
+    const n = DATA.n;
+    const cur = { assign: DATA.assign.slice(), backup: DATA.backup.map(x => x || null) };
+    let base = { assign: cur.assign.slice(), backup: cur.backup.slice() };
+    const dayInfo = {};
+    DATA.days.forEach(d => { dayInfo[d.d] = d; });
+    const needsBk = m => !!m && DATA.needsBackup.indexOf(m) !== -1;
+    const short = m => (DATA.display && DATA.display[m]) || String(m || '').slice(0, 2);
+    const isNg = (p, d) => (DATA.ng[p] || []).indexOf(d) !== -1;
+    const fixedOf = d => DATA.fixed[d] || DATA.fixed[String(d)] || null;
+    const md = d => DATA.month + '/' + d;
+    let current = null;
+    let ngView = null; // NG日をカレンダーに表示している医師（null＝表示しない）
+
+    function onDuty(d, p) {
+      if (d >= 1) return cur.assign[d] === p || (cur.backup[d] === p && needsBk(cur.assign[d]));
+      return ((DATA.prevTail || [])[-d] || []).indexOf(p) !== -1;
+    }
+    // その医師を d日に入れたら連日になるか（前後とも）
+    function nearDuty(d, p) {
+      for (let k = 1; k < DATA.minGap; k++) {
+        if (onDuty(d - k, p)) return true;
+        if (d + k <= n && onDuty(d + k, p)) return true;
+      }
+      return false;
+    }
+    function counts() {
+      const c = {};
+      DATA.people.forEach(p => { c[p] = { wd: 0, hd: 0 }; });
+      for (let d = 1; d <= n; d++) {
+        const t = dayInfo[d].hol ? 'hd' : 'wd';
+        const m = cur.assign[d], b = cur.backup[d];
+        if (m && c[m]) c[m][t]++;
+        if (b && c[b] && needsBk(m)) c[b][t]++;
+      }
+      return c;
+    }
+    const capOf = (p, t) => (DATA.caps[p] && DATA.caps[p][t] != null) ? DATA.caps[p][t] : null;
+
+    // 確認してほしい点（サーバーの computeIssues_ と同じ考え方）
+    function issues() {
+      const days = {}, warnings = [];
+      const add = (d, msg) => { if (d >= 1 && d <= n) (days[d] = days[d] || []).push(msg); };
+      const c = counts();
+      const overs = [];
+      DATA.people.forEach(p => {
+        [['wd', '平日'], ['hd', '休日']].forEach(([t, l]) => {
+          const cap = capOf(p, t);
+          if (cap != null && c[p][t] > cap) overs.push(p + ' ' + l + c[p][t] + '回（上限' + cap + '）');
+        });
+        const ct = capOf(p, 'total'), tot = c[p].wd + c[p].hd;
+        if (ct != null && tot > ct) overs.push(p + ' 合計' + tot + '回（上限' + ct + '）');
+      });
+      if (overs.length) warnings.push('回数上限を超えている医師がいます：' + overs.join('、'));
+      const noMain = [], noBk = [], onNg = [], gaps = [];
+      for (let d = 1; d <= n; d++) {
+        const m = cur.assign[d];
+        if (!m) { noMain.push(md(d)); add(d, '担当医が決まっていません'); continue; }
+        if (needsBk(m) && !cur.backup[d]) { noBk.push(md(d)); add(d, 'バックがいません'); }
+        [m, needsBk(m) ? cur.backup[d] : null].forEach(p => {
+          if (!p || !isNg(p, d)) return;
+          const f = fixedOf(d);
+          if (f && f.name === p && p === m) return;
+          onNg.push(p + ' ' + md(d)); add(d, p + '先生のNG日です');
+        });
+        [m, needsBk(m) ? cur.backup[d] : null].forEach(p => {
+          if (!p) return;
+          for (let k = 1; k < DATA.minGap; k++) {
+            if (!onDuty(d - k, p)) continue;
+            gaps.push(p + ' ' + (d - k >= 1 ? md(d - k) : '前月末') + '・' + md(d));
+            add(d, p + '先生が連日です'); add(d - k, p + '先生が連日です');
+          }
+        });
+      }
+      if (noBk.length) warnings.push('バックがいない日があります：' + noBk.join('、'));
+      if (noMain.length) warnings.push('担当医が決まらない日があります：' + noMain.join('、'));
+      if (onNg.length) warnings.push('NG日に入っている医師がいます：' + onNg.join('、'));
+      if (gaps.length) warnings.push('中' + (DATA.minGap - 1) + '日空いていない医師がいます：' + gaps.join('、'));
+      return { days: days, warnings: warnings };
+    }
+    const changed = d => cur.assign[d] !== base.assign[d] || (cur.backup[d] || null) !== (base.backup[d] || null);
+
+    app.innerHTML =
+      '<h1>' + DATA.year + '年' + DATA.month + '月　オンコール表の手直し</h1>' +
+      '<div class="banner">管理者の確認用です（まだ担当医師には送っていません）。日付をタップして担当医・バックを選び、「保存」してください。' +
+      '<br>赤い日＝確認してほしい日。青い点＝この画面で変えた日。医師を選ぶと、その先生のNG日に斜線が付きます。</div>' +
+      '<div class="card">' +
+      '<div class="picker"><div class="ttl">NG日を見る医師</div><div class="chips" id="chips"></div><div class="ngsum" id="ngsum" hidden></div></div>' +
+      '<div class="grid" id="grid"></div>' +
+      '<div class="legend"><span><i style="background:var(--issue-bg);border:1px solid var(--issue)"></i>確認してほしい日</span>' +
+      '<span><i style="background:var(--hol-bg)"></i>休日</span><span><i class="lg-ng"></i>選んだ医師のNG日</span>' +
+      '<span>★ 当直・日直と兼任</span><span style="color:var(--purple)">紫字 バック</span></div></div>' +
+      '<h2>確認してほしい点</h2><div id="issues"></div>' +
+      '<h2>回数（平日／休日・バック含む）</h2><table class="counts" id="counts"></table>' +
+      '<h2>この画面で変えた日</h2><div class="changes" id="changes"></div>' +
+      '<div id="msg"></div>' +
+      '<button class="btn sub" id="close" hidden style="display:block;width:100%;margin-top:10px">閉じてLINEに戻る（OKは確認カードから）</button>' +
+      '<div class="actions"><div class="in">' +
+      '<button class="btn sub" id="saveOnly">保存だけ</button>' +
+      '<button class="btn primary" id="saveSend">保存して確認用を再送</button>' +
+      '</div></div>';
+
+    // --- カレンダー ---
+    const grid = document.getElementById('grid');
+    WD.forEach((w, i) => {
+      const el = document.createElement('div');
+      el.className = 'dow' + (i === 0 ? ' sun' : i === 6 ? ' sat' : '');
+      el.textContent = w;
+      grid.appendChild(el);
+    });
+    for (let i = 0; i < DATA.days[0].dow; i++) {
+      const e = document.createElement('div'); e.className = 'empty'; grid.appendChild(e);
+    }
+    const cells = {};
+    DATA.days.forEach(d => {
+      const el = document.createElement('div');
+      el.tabIndex = 0;
+      el.setAttribute('role', 'button');
+      el.addEventListener('click', () => openSheet(d.d));
+      el.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openSheet(d.d); } });
+      grid.appendChild(el);
+      cells[d.d] = el;
+    });
+
+    // --- NG日を見る医師のボタン ---
+    const chips = document.getElementById('chips');
+    [null].concat(DATA.people).forEach(p => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip' + (p ? '' : ' off');
+      b.textContent = p || '表示しない';
+      b.dataset.p = p || '';
+      b.addEventListener('click', () => {
+        ngView = (p && ngView !== p) ? p : null;
+        renderAll();
+      });
+      chips.appendChild(b);
+    });
+
+    function renderAll() {
+      const iss = issues();
+      DATA.days.forEach(d => renderCell(d.d, iss));
+      renderNgView();
+      renderIssues(iss);
+      renderCounts();
+      renderChanges();
+      if (current) renderDayIssues(iss);
+    }
+    function renderCell(day, iss) {
+      const d = dayInfo[day], el = cells[day];
+      const m = cur.assign[day], b = cur.backup[day];
+      const f = fixedOf(day);
+      const ngHere = !!ngView && isNg(ngView, day);
+      el.className = 'day' + (d.dow === 0 ? ' sun' : d.dow === 6 ? ' sat' : '') +
+        (d.hol && d.dow !== 0 && d.dow !== 6 ? ' hol' : '') + (d.hol ? ' hd' : '') +
+        (iss.days[day] ? ' issue' : '') + (ngHere ? ' ngp' : '') + (current === day ? ' sel' : '');
+      el.innerHTML = '';
+      const dn = document.createElement('span'); dn.className = 'dn';
+      dn.textContent = day + (f && m === f.name ? '★' : '');
+      const mn = document.createElement('span'); mn.className = 'mn' + (ngView && m === ngView ? ' me' : '');
+      mn.textContent = m ? short(m) : '要調整';
+      if (!m) mn.style.color = 'var(--issue)';
+      el.append(dn, mn);
+      if (needsBk(m)) {
+        const bk = document.createElement('span');
+        bk.className = 'bk' + (b ? '' : ' none') + (ngView && b === ngView ? ' me' : '');
+        bk.textContent = b ? 'B ' + short(b) : 'Bなし';
+        el.appendChild(bk);
+      }
+      if (ngHere) { const t = document.createElement('span'); t.className = 'ngtag'; t.textContent = 'NG'; el.appendChild(t); }
+      if (changed(day)) { const c = document.createElement('span'); c.className = 'chg'; el.appendChild(c); }
+      el.setAttribute('aria-label', md(day) + ' ' + (m || '未定') + (needsBk(m) ? ' バック ' + (b || 'なし') : '') +
+        (ngHere ? '（' + ngView + '先生のNG日）' : '') +
+        (iss.days[day] ? '（確認してほしい日：' + iss.days[day].join('、') + '）' : ''));
+    }
+    // 選んだ医師のNG日・担当日のまとめ
+    function renderNgView() {
+      chips.querySelectorAll('.chip').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.p || null) === ngView)));
+      const box = document.getElementById('ngsum');
+      box.hidden = !ngView;
+      if (!ngView) return;
+      const p = ngView;
+      const list = ds => ds.length ? DATA.month + '/' + ds.join('・') : 'なし';
+      const ngDays = (DATA.ng[p] || []).slice().sort((a, b) => a - b);
+      const mainDays = [], bkDays = [], clash = [];
+      for (let d = 1; d <= n; d++) {
+        const onMain = cur.assign[d] === p, onBk = cur.backup[d] === p && needsBk(cur.assign[d]);
+        if (onMain) mainDays.push(d);
+        if (onBk) bkDays.push(d);
+        const f = fixedOf(d);
+        // 当直日直で固定の本人は除く（確認してほしい点と同じ考え方）
+        if ((onMain || onBk) && isNg(p, d) && !(f && f.name === p && onMain)) clash.push(d);
+      }
+      box.innerHTML = '';
+      // [文, タグ, class] を並べた1行を足す（文は textContent で入れる）
+      const row = parts => {
+        const div = document.createElement('div');
+        parts.forEach(([s, tag, cls]) => {
+          const e = document.createElement(tag || 'span');
+          if (cls) e.className = cls;
+          e.textContent = s;
+          div.appendChild(e);
+        });
+        box.appendChild(div);
+      };
+      row([[p + '先生', 'b'], ['　NG日 ' + ngDays.length + '日：' + list(ngDays)]]);
+      row([['担当 ' + mainDays.length + '日：' + list(mainDays) +
+        (bkDays.length ? '　バック ' + bkDays.length + '日：' + list(bkDays) : '')]]);
+      if (clash.length) row([['NG日に入っている日：' + list(clash), 'span', 'bad']]);
+    }
+    function renderIssues(iss) {
+      const box = document.getElementById('issues');
+      if (!iss.warnings.length) {
+        box.className = 'issues none';
+        box.textContent = '問題はありません。';
+        return;
+      }
+      box.className = 'issues';
+      box.innerHTML = '<ul></ul>';
+      iss.warnings.forEach(w => { const li = document.createElement('li'); li.textContent = w; box.firstChild.appendChild(li); });
+    }
+    function renderCounts() {
+      const c = counts();
+      const tb = document.getElementById('counts');
+      tb.innerHTML = '<tr><th>医師</th><th>平日</th><th>休日</th><th>計</th><th>上限</th></tr>';
+      DATA.people.forEach(p => {
+        const tot = c[p].wd + c[p].hd;
+        const capTxt = [['wd', '平日'], ['hd', '休日'], ['total', '合計']].filter(([t]) => capOf(p, t) != null)
+          .map(([t, l]) => l + capOf(p, t)).join('・');
+        const over = t => { const cap = capOf(p, t); return cap != null && (t === 'total' ? tot : c[p][t]) > cap; };
+        const tr = document.createElement('tr');
+        [[p + (needsBk(p) ? '（バック要）' : ''), false], [c[p].wd, over('wd')], [c[p].hd, over('hd')], [tot, over('total')], [capTxt || '－', false]]
+          .forEach(([v, o]) => { const td = document.createElement('td'); td.textContent = v; if (o) td.className = 'over'; tr.appendChild(td); });
+        tb.appendChild(tr);
+      });
+    }
+    function renderChanges() {
+      const box = document.getElementById('changes');
+      const list = [];
+      for (let d = 1; d <= n; d++) {
+        if (!changed(d)) continue;
+        const fmt = (m, b) => (m || 'なし') + (needsBk(m) ? '（B ' + (b || 'なし') + '）' : '');
+        list.push(md(d) + '(' + WD[dayInfo[d].dow] + ')　' + fmt(base.assign[d], base.backup[d]) + ' → ' + fmt(cur.assign[d], cur.backup[d]));
+      }
+      box.textContent = list.length ? '' : 'まだありません。';
+      list.forEach(t => { const div = document.createElement('div'); div.textContent = t; box.appendChild(div); });
+    }
+
+    // --- 1日分の編集パネル ---
+    const sheet = document.getElementById('sheet');
+    const selMain = document.getElementById('selMain');
+    const selBk = document.getElementById('selBk');
+    function label(p, d, role) {
+      const c = counts();
+      const flags = [];
+      if (isNg(p, d)) flags.push('NG日');
+      // 今その日に入っている本人以外で、入れると連日になる人
+      const now = role === 'main' ? cur.assign[d] : cur.backup[d];
+      if (p !== now && nearDuty(d, p)) flags.push('連日になる');
+      if (role === 'main' && p !== cur.assign[d] && p === cur.backup[d]) flags.push('この日のバック');
+      if (role === 'bk' && p === cur.assign[d]) flags.push('この日の担当医');
+      return p + '（計' + (c[p] ? c[p].wd + c[p].hd : 0) + '回）' + (flags.length ? '　※' + flags.join('・') : '');
+    }
+    function fillSelects(day) {
+      selMain.innerHTML = '';
+      DATA.members.forEach(p => {
+        const o = document.createElement('option'); o.value = p; o.textContent = label(p, day, 'main'); selMain.appendChild(o);
+      });
+      selMain.value = cur.assign[day] || '';
+      const m = cur.assign[day];
+      document.getElementById('bkWrap').hidden = !needsBk(m);
+      selBk.innerHTML = '';
+      const none = document.createElement('option'); none.value = ''; none.textContent = '（なし）'; selBk.appendChild(none);
+      DATA.backupPool.filter(p => p !== m).forEach(p => {
+        const o = document.createElement('option'); o.value = p; o.textContent = label(p, day, 'bk'); selBk.appendChild(o);
+      });
+      selBk.value = cur.backup[day] || '';
+    }
+    function renderDayIssues(iss) {
+      const list = (iss || issues()).days[current] || [];
+      document.getElementById('dayIssues').textContent = list.length ? '確認してほしい点：' + list.join('、') : '';
+    }
+    function openSheet(day) {
+      current = day;
+      const d = dayInfo[day], f = fixedOf(day);
+      document.getElementById('sheetTitle').textContent =
+        md(day) + '(' + WD[d.dow] + ')' + (d.name ? '　' + d.name : '') + (d.hol ? '　休日' : '　平日');
+      document.getElementById('sheetSub').textContent = f
+        ? '★この日は ' + f.name + ' 先生の' + f.type + 'です（当直日直の医師がオンコールを兼任するのが原則）'
+        : '';
+      const ngToday = DATA.people.filter(p => isNg(p, day));
+      document.getElementById('sheetNg').textContent = 'この日がNG日の先生：' + (ngToday.length ? ngToday.join('、') : 'なし');
+      fillSelects(day);
+      sheet.hidden = false;
+      renderAll();
+    }
+    selMain.addEventListener('change', () => {
+      const m = selMain.value;
+      cur.assign[current] = m || null;
+      if (!needsBk(m)) cur.backup[current] = null;
+      else if (cur.backup[current] === m) cur.backup[current] = null;
+      fillSelects(current);
+      renderAll();
+    });
+    selBk.addEventListener('change', () => {
+      cur.backup[current] = selBk.value || null;
+      fillSelects(current);
+      renderAll();
+    });
+    document.getElementById('sheetReset').onclick = () => {
+      cur.assign[current] = base.assign[current];
+      cur.backup[current] = base.backup[current];
+      fillSelects(current);
+      renderAll();
+    };
+    document.getElementById('sheetClose').onclick = () => {
+      sheet.hidden = true;
+      current = null;
+      renderAll();
+    };
+
+    // --- 保存 ---
+    async function submit(resend) {
+      document.getElementById('sheetClose').click();
+      const changes = [];
+      for (let d = 1; d <= n; d++) {
+        if (!changed(d)) continue;
+        changes.push({ d: d, main: cur.assign[d], backup: needsBk(cur.assign[d]) ? cur.backup[d] : null,
+          baseMain: base.assign[d], baseBackup: base.backup[d] });
+      }
+      if (!changes.length) { showMsg('ok', '変えた日がありません。'); return; }
+      const buttons = document.querySelectorAll('button');
+      buttons.forEach(b => b.disabled = true);
+      showMsg('ok', resend ? '保存して、確認用の表を送っています…（少し時間がかかります）' : '保存しています…');
+      let res;
+      try {
+        res = await Page.post({ api: 'edit', edit: DATA.token, changes: changes, resend: resend });
+      } catch (e) {
+        res = { ok: false, error: Page.errText(e) };
+      }
+      buttons.forEach(b => b.disabled = false);
+      if (!res.ok) {
+        showMsg('err', '保存できませんでした：' + (res.error || '不明なエラー'));
+        return;
+      }
+      base = { assign: cur.assign.slice(), backup: cur.backup.slice() };
+      renderAll();
+      showMsg('ok', res.message);
+      document.getElementById('close').hidden = !Page.canClose();
+    }
+    document.getElementById('saveOnly').onclick = () => submit(false);
+    document.getElementById('saveSend').onclick = () => submit(true);
+    document.getElementById('close').onclick = () => Page.close();
+    function showMsg(type, text) {
+      const m = document.getElementById('msg');
+      m.className = 'msg ' + type;
+      m.textContent = text;
+      m.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    renderAll();
+  }
+</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
-// LINE の LIFF から開く入力画面（NG日入力・当直入力）の共通部分
+// LINE の LIFF から開く画面（NG日入力・当直入力・管理者の手直し）の共通部分
 //   データは GAS のウェブアプリ（JSON を返す API）から取り、送信も GAS に送る。
 //   GAS の URL はこのページに書かず、LINE のボタンの URL に付いている g（デプロイID）から組み立てる。
-//   本人の確認は GAS 側でトークン（t / duty）を毎回照合して行う。
+//   本人の確認は GAS 側でトークン（t / duty / edit）を毎回照合して行う。
 const Page = (() => {
   let liffReady = false;
   let api = '';
