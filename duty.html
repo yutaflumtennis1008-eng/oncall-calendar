@@ -10,6 +10,7 @@
     --bg: #f5f5f8; --card: #ffffff; --text: #1f2328; --muted: #6b7280; --line: #e5e7eb;
     --sun: #d93025; --sat: #1a73e8; --duty: #6b5bb5; --duty-bg: #ece9f7; --day: #b26a00; --day-bg: #fff3df;
     --primary: #6b5bb5; --ok-bg: #e6f4ea; --ok: #137333; --err-bg: #fdecea; --err: #b3261e;
+    --oc: #0b6e69; --oc-bg: #def3f1; --adv-bg: #fff3df; --adv: #7a4a00;
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   [hidden] { display: none !important; }
@@ -20,6 +21,14 @@
   h2 { font-size: 15px; margin: 22px 0 8px; }
   .banner { background: var(--duty-bg); color: #3b2f7a; border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 10px; line-height: 1.6; }
   .banner.done { background: var(--ok-bg); color: var(--ok); }
+  .banner.adv { background: var(--adv-bg); color: var(--adv); white-space: pre-wrap; }
+  /* 月の切り替え（先行入力） */
+  .months { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+  .mchip { flex: 0 0 auto; border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 7px 12px;
+    font-size: 14px; font-weight: 700; color: var(--text); cursor: pointer; }
+  .mchip small { font-weight: 400; color: var(--muted); margin-left: 4px; font-size: 11px; }
+  .mchip.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .mchip.on small { color: #e4dff7; }
   .card { background: var(--card); border-radius: 12px; padding: 10px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
   .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
   .dow { text-align: center; font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 0; }
@@ -34,6 +43,7 @@
   .tag { font-size: 10px; line-height: 1.3; border-radius: 4px; padding: 1px 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .tag.t { background: var(--duty-bg); color: var(--duty); }
   .tag.n { background: var(--day-bg); color: var(--day); }
+  .tag.o { background: var(--oc-bg); color: var(--oc); }
   .empty { min-height: 74px; }
   .hint { color: var(--muted); font-size: 12px; margin: 8px 2px; line-height: 1.6; }
 
@@ -68,6 +78,9 @@
   .seg button.on.t { background: var(--duty); color: #fff; }
   .seg button.on.n { background: var(--day); color: #fff; }
   .seg button:disabled { opacity: .4; }
+  .ocslot { border-top: 1px dashed var(--line); padding-top: 10px; margin-bottom: 10px; }
+  .oclabel { display: block; font-size: 13px; font-weight: 700; color: var(--oc); margin-bottom: 6px; }
+  .ocslot select { width: 100%; font-size: 16px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 
   .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
   .dialog { background: #fff; width: 100%; max-width: 560px; max-height: 85vh; overflow: auto; border-radius: 16px 16px 0 0; padding: 18px 16px calc(16px + env(safe-area-inset-bottom, 0px)); }
@@ -91,7 +104,23 @@
       <div class="seg"><button type="button" class="t" data-type="当直">当直</button><button type="button" class="n" data-type="日直">日直</button></div>
     </div>
     <p class="hint" style="margin:0 0 10px">当直・日直に入っている<b>オンコール担当の医師だけ</b>選んでください（他科の医師は不要）。1日2名まで。</p>
+    <div class="ocslot" id="ocslot" hidden>
+      <label class="oclabel" for="s2">オンコール（先に決まっている場合だけ）</label>
+      <select id="s2"></select>
+      <p class="hint" style="margin:6px 0 0">当直・日直の先生はその日のオンコールを兼ねます。年末年始・GWなどで<b>別の先生にオンコールが決まっている</b>ときだけ選んでください。表を作るときはこの先生を担当医にします。</p>
+    </div>
     <button class="btn primary" id="sheetClose" style="width:100%">OK</button>
+  </div>
+</div>
+
+<div class="overlay" id="switchBox" hidden>
+  <div class="dialog">
+    <h3>保存していない変更があります</h3>
+    <p>保存せずに月を切り替えると、この画面で入力した分は消えます。残す場合は「戻る」を押して「保存」してください。</p>
+    <div class="in">
+      <button class="btn sub" id="switchBack">戻る</button>
+      <button class="btn primary" id="switchGo">保存せずに切り替える</button>
+    </div>
   </div>
 </div>
 
@@ -132,13 +161,68 @@
     else init();
   }
 
+  // 保存・確定の送信（LIFF：GAS の API に POST。key＝画面に出している月）
+  async function send(body) {
+    try {
+      return await Page.post(Object.assign({ api: 'duty', duty: DATA.token }, body));
+    } catch (e) {
+      return { ok: false, error: Page.errText(e) };
+    }
+  }
+
+  // 月の切り替え（LIFF：その月のデータを GAS から取り直して描き直す）
+  async function goMonth(key) {
+    notice(key.replace(/^\d+-0?/, '') + '月を読み込んでいます…', 'ok');
+    document.querySelectorAll('.mchip').forEach(b => { b.disabled = true; });
+    let d;
+    try {
+      d = await Page.get({ api: 'duty', duty: DATA.token, m: key });
+    } catch (e) {
+      d = { error: Page.errText(e) };
+    }
+    if (d.error) {
+      document.querySelectorAll('.mchip').forEach(b => { b.disabled = false; });
+      notice(d.error);
+      return;
+    }
+    DATA = d;
+    init();
+    window.scrollTo(0, 0);
+  }
+
+  // 画面の下のお知らせ欄に出す（まだ画面がなければエラーの画面）
+  function notice(text, type) {
+    const m = document.getElementById('msg');
+    if (!m) { showError(text); return; }
+    m.className = 'msg ' + (type || 'err');
+    m.textContent = text;
+    m.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   function showError(text) {
     app.innerHTML = '<h1>当直・日直入力</h1><div class="msg err"></div>';
     app.querySelector('.msg').textContent = text;
   }
 
+  // 月を切り替えるときの確認（保存していない変更があるとき）
+  let pendingSwitch = null;
+  document.getElementById('switchBack').onclick = () => { pendingSwitch = null; document.getElementById('switchBox').hidden = true; };
+  document.getElementById('switchGo').onclick = () => {
+    document.getElementById('switchBox').hidden = true;
+    const k = pendingSwitch;
+    pendingSwitch = null;
+    if (k) goMonth(k);
+  };
+
   function init() {
-    // 日 → [{name, type}]（最大2名）
+    const OC = 'オンコール';
+    const isOc = e => e.type === OC;
+    const typeLabel = t => (t === '日直' ? '日直' : t === OC ? 'オンコール' : '当直');
+    // 先に決まっているオンコールの欄・月の切り替えは、対応したサーバー（月の一覧を返す）のときだけ出す
+    const supportsAdvance = Array.isArray(DATA.months);
+    // 確定できるのは管理者が、入力月（先行入力でない月）を開いているときだけ
+    const canConfirm = DATA.isAdmin && !DATA.advance;
+    // 日 → [{name, type}]（当直・日直 最大2名＋オンコールの指定 最大1名。当直・日直が先）
     const byDay = {};
     // 選択肢＝名簿の医師（シートに名簿外の医師が入っていれば、それも表示）
     const names = DATA.members.slice();
@@ -147,9 +231,13 @@
     function load(entries) {
       DATA.days.forEach(d => { byDay[d.d] = []; });
       entries.forEach(e => {
-        if (byDay[e.day] && byDay[e.day].length < 2) byDay[e.day].push({ name: e.name, type: e.type });
+        const list = byDay[e.day];
+        if (!list) return;
+        const same = list.filter(x => isOc(x) === isOc(e)).length;
+        if (same < (isOc(e) ? 1 : 2)) list.push({ name: e.name, type: e.type });
         if (names.indexOf(e.name) === -1) names.push(e.name);
       });
+      DATA.days.forEach(d => { byDay[d.d].sort((a, b) => (isOc(a) ? 1 : 0) - (isOc(b) ? 1 : 0)); });
       base = entries.map(e => ({ day: e.day, name: e.name, type: e.type }));
     }
     load(DATA.entries);
@@ -162,25 +250,34 @@
     app.innerHTML =
       '<h1>' + DATA.year + '年' + DATA.month + '月　当直・日直入力</h1>' +
       '<div class="who" id="who" style="color:var(--muted);font-size:13px;margin:-4px 0 8px"></div>' +
+      (supportsAdvance && DATA.months.length > 1 ? '<div class="months" id="months" aria-label="入力する月"></div>' : '') +
       '<div class="banner" id="banner"></div>' +
       '<div class="card"><div class="grid" id="grid"></div></div>' +
-      '<p class="hint">日付をタップして医師を選びます。<b>下の一覧を元の当直表と見比べて</b>、漏れがないか確認してから' +
-      (DATA.isAdmin ? '確定してください。' : '保存してください。') + '</p>' +
+      '<p class="hint">日付をタップして医師を選びます（当＝当直、日＝日直' + (supportsAdvance ? '、OC＝先に決まっているオンコール' : '') + '）。' +
+      '<b>下の一覧を元の当直表と見比べて</b>、漏れがないか確認してから' +
+      (canConfirm ? '確定してください。' : '保存してください。') + '</p>' +
       '<h2>医師ごとの当直・日直 <span id="total" style="font-weight:400;color:var(--muted);font-size:13px"></span></h2>' +
       '<div class="list" id="summary"></div>' +
       '<div id="msg"></div>' +
       '<div class="actions"><div class="in">' +
-      (DATA.isAdmin
+      (canConfirm
         ? '  <button class="btn sub" id="save">保存</button>' +
           '  <button class="btn primary" id="confirm">内容を確認して確定</button>'
         : '  <button class="btn primary" id="save">保存</button>') +
       '</div></div>';
 
     document.getElementById('who').textContent =
-      (DATA.userLabel || '') + (DATA.isAdmin ? '（管理者：確定できます）' : '');
+      (DATA.userLabel || '') + (canConfirm ? '（管理者：確定できます）' : '');
 
     function renderBanner() {
       const b = document.getElementById('banner');
+      if (DATA.advance) {
+        // 先行入力の月：保存だけ。確定はその月が入力月になってから
+        b.className = 'banner adv';
+        b.textContent = (DATA.note || (DATA.month + '月分は先行入力です（保存のみ）。')) +
+          '\n年末年始・GWなど先に決まっている当直・日直・オンコールを入れて「保存」してください。表を作るときに使われます。';
+        return;
+      }
       b.className = 'banner' + (confirmed ? ' done' : '');
       if (confirmed) {
         b.textContent = DATA.isAdmin
@@ -193,6 +290,32 @@
           ? 'オンコール担当の医師の当直・日直を入力して「保存」してください（他科の医師は不要）。先生方が入力した分も同じカレンダーに表示されます。確定は管理者が行います。'
           : 'ご自身の当直・日直を入力して「保存」してください。他の先生の入力も同じカレンダーに表示されます。確定は管理者が行います。';
       }
+    }
+
+    // --- 月の切り替え（先行入力） ---
+    function renderMonths() {
+      const box = document.getElementById('months');
+      if (!box) return;
+      box.innerHTML = '';
+      DATA.months.forEach(mo => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mchip' + (mo.key === DATA.key ? ' on' : '');
+        b.textContent = mo.month + '月';
+        if (mo.count) { const s = document.createElement('small'); s.textContent = mo.count + '件'; b.appendChild(s); }
+        b.setAttribute('aria-pressed', mo.key === DATA.key ? 'true' : 'false');
+        b.onclick = () => {
+          if (mo.key === DATA.key) return;
+          document.getElementById('sheetClose').click();
+          if (isDirty()) {
+            pendingSwitch = mo.key;
+            document.getElementById('switchBox').hidden = false;
+          } else {
+            goMonth(mo.key);
+          }
+        };
+        box.appendChild(b);
+      });
     }
 
     // --- カレンダー ---
@@ -226,11 +349,11 @@
       if (d.name) { const hn = document.createElement('span'); hn.className = 'hn'; hn.textContent = d.name; el.appendChild(hn); }
       byDay[day].forEach(e => {
         const t = document.createElement('span');
-        t.className = 'tag ' + (e.type === '日直' ? 'n' : 't');
-        t.textContent = (e.type === '日直' ? '日 ' : '当 ') + e.name;
+        t.className = 'tag ' + (isOc(e) ? 'o' : e.type === '日直' ? 'n' : 't');
+        t.textContent = (isOc(e) ? 'OC ' : e.type === '日直' ? '日 ' : '当 ') + e.name;
         el.appendChild(t);
       });
-      el.setAttribute('aria-label', DATA.month + '月' + day + '日 ' + (byDay[day].map(e => e.name + e.type).join('、') || '未入力'));
+      el.setAttribute('aria-label', DATA.month + '月' + day + '日 ' + (byDay[day].map(e => e.name + typeLabel(e.type)).join('、') || '未入力'));
     }
 
     // --- 医師ごとの一覧（元の当直表と照合するため） ---
@@ -250,7 +373,7 @@
         const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = n;
         const ds = document.createElement('span'); ds.className = 'ds';
         ds.textContent = list.length
-          ? list.map(x => DATA.month + '/' + x.day + '(' + WD[dayInfo[x.day].dow] + ')' + (x.type === '日直' ? '日直' : '当直')).join('、')
+          ? list.map(x => DATA.month + '/' + x.day + '(' + WD[dayInfo[x.day].dow] + ')' + typeLabel(x.type)).join('、')
           : 'なし';
         const ct = document.createElement('span'); ct.className = 'ct'; ct.textContent = list.length + '回';
         row.append(nm, ds, ct);
@@ -264,18 +387,29 @@
     }
 
     // --- 1日分の編集パネル ---
+    // （月を切り替えると init をやり直すので、パネルの部品にはイベントを足さずに上書きする）
     const sheet = document.getElementById('sheet');
     const slots = Array.from(sheet.querySelectorAll('.slot'));
+    const ocSel = document.getElementById('s2');
+    document.getElementById('ocslot').hidden = !supportsAdvance;
+    const fillOptions = sel => {
+      sel.innerHTML = '<option value="">（なし）</option>' + names.map(() => '<option></option>').join('');
+      names.forEach((n, j) => { sel.options[j + 1].value = n; sel.options[j + 1].textContent = n; });
+    };
     slots.forEach((slot, i) => {
       const sel = slot.querySelector('select');
-      sel.innerHTML = '<option value="">（なし）</option>' + names.map(n => '<option></option>').join('');
-      names.forEach((n, j) => { sel.options[j + 1].value = n; sel.options[j + 1].textContent = n; });
-      sel.addEventListener('change', () => applySlots(i));
-      slot.querySelectorAll('.seg button').forEach(b => b.addEventListener('click', () => {
-        slot.dataset.type = b.dataset.type;
-        applySlots(-1);
-      }));
+      fillOptions(sel);
+      sel.onchange = () => applySlots(i);
+      slot.querySelectorAll('.seg button').forEach(b => {
+        b.onclick = () => {
+          slot.dataset.type = b.dataset.type;
+          applySlots(-1);
+        };
+      });
     });
+    fillOptions(ocSel);
+    ocSel.onchange = () => applySlots(-1);
+    const dutyOf = day => byDay[day].filter(e => !isOc(e));
     function defaultType(day, i) {
       return isHoliday(dayInfo[day]) && i === 0 ? '日直' : '当直';
     }
@@ -286,11 +420,14 @@
       const d = dayInfo[day];
       document.getElementById('sheetTitle').textContent =
         DATA.month + '/' + day + '(' + WD[d.dow] + ')' + (d.name ? '　' + d.name : '') + (isHoliday(d) ? '　休日' : '');
+      const duty = dutyOf(day);
       slots.forEach((slot, i) => {
-        const e = byDay[day][i];
+        const e = duty[i];
         slot.querySelector('select').value = e ? e.name : '';
         slot.dataset.type = e ? e.type : defaultType(day, i);
       });
+      const oc = byDay[day].filter(isOc)[0];
+      ocSel.value = oc ? oc.name : '';
       refreshSeg();
       sheet.hidden = false;
     }
@@ -305,6 +442,7 @@
     }
     function applySlots(changed) {
       const list = [];
+      const duty = dutyOf(current);
       slots.forEach((slot, i) => {
         const name = slot.querySelector('select').value;
         if (!name) return;
@@ -312,9 +450,14 @@
           slot.querySelector('select').value = '';
           return;
         }
-        if (i === changed && !byDay[current][i]) slot.dataset.type = defaultType(current, i);
+        if (i === changed && !duty[i]) slot.dataset.type = defaultType(current, i);
         list.push({ name: name, type: slot.dataset.type || '当直' });
       });
+      // オンコールの指定：当直・日直に入っている先生は兼任なので選ばない
+      if (ocSel.value) {
+        if (list.some(x => x.name === ocSel.value)) ocSel.value = '';
+        else list.push({ name: ocSel.value, type: OC });
+      }
       byDay[current] = list;
       refreshSeg();
       renderCell(current);
@@ -332,9 +475,11 @@
       DATA.days.forEach(d => byDay[d.d].forEach(e => out.push({ day: d.d, name: e.name, type: e.type })));
       return out;
     }
+    const sig = list => list.map(e => e.day + ':' + e.name + ':' + e.type).sort().join('|');
+    function isDirty() { return sig(flatten()) !== sig(base); }
     const box = document.getElementById('confirmBox');
     document.getElementById('save').onclick = () => { document.getElementById('sheetClose').click(); submit(false); };
-    if (DATA.isAdmin) {
+    if (canConfirm) {
       document.getElementById('confirm').onclick = () => {
         document.getElementById('sheetClose').click();
         fillList(document.getElementById('confirmList'));
@@ -348,12 +493,7 @@
       const buttons = document.querySelectorAll('button');
       buttons.forEach(b => b.disabled = true);
       showMsg('ok', isConfirm ? '確定しています…（表の作成も行う場合は少し時間がかかります）' : '保存しています…');
-      let res;
-      try {
-        res = await Page.post({ api: 'duty', duty: DATA.token, entries: flatten(), confirm: isConfirm, base: base, key: DATA.key });
-      } catch (e) {
-        res = { ok: false, error: Page.errText(e) };
-      }
+      const res = await send({ entries: flatten(), confirm: isConfirm, base: base, key: DATA.key });
       buttons.forEach(b => b.disabled = false);
       if (!res.ok) {
         refreshSeg();
@@ -367,6 +507,8 @@
       refreshSeg();
       confirmed = res.confirmed;
       renderBanner();
+      const mo = supportsAdvance && DATA.months.filter(x => x.key === DATA.key)[0];
+      if (mo) { mo.count = (res.entries || []).length; renderMonths(); }
       showMsg('ok', res.message);
     }
     function showMsg(type, text) {
@@ -375,7 +517,7 @@
       m.textContent = text;
       m.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
-
+    renderMonths();
     renderBanner();
     renderSummary();
   }
